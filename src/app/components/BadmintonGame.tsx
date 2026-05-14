@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { resumeAudio, playHit, playSmash, playWall, playLifeLost, playGameStart, playWin } from "../sounds";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -1126,6 +1127,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
     setEndedRef.current=false;
     phyActiveRef.current=true;
     gs.lives={p1:MAX_LIVES,p2:MAX_LIVES};
+    playGameStart();
     const sv=genSpawn(window.innerWidth,window.innerHeight);
     gs.spawnVX=sv.vx; gs.spawnVY=sv.vy;
     const ctr=spawnCenter(window.innerWidth,window.innerHeight);
@@ -1147,6 +1149,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
       const mw:1|2=s.p1>=2?1:2;
       setMatchWinner(mw);
       phyActiveRef.current=false;
+      playWin();
       setPhase("match_over");
     } else {
       setNumRef.current=(s.p1===1&&s.p2===1)?3:2;
@@ -1249,8 +1252,8 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         b.vy+=GRAVITY; b.x+=b.vx; b.y+=b.vy;
 
         // Top/bottom = bounce walls
-        if(b.y-BALL_RADIUS<HUD_H){b.y=HUD_H+BALL_RADIUS;b.vy=Math.abs(b.vy)*BOUNCE_WALL;}
-        if(b.y+BALL_RADIUS>H){b.y=H-BALL_RADIUS;b.vy=-Math.abs(b.vy)*BOUNCE_WALL;}
+        if(b.y-BALL_RADIUS<HUD_H){b.y=HUD_H+BALL_RADIUS;b.vy=Math.abs(b.vy)*BOUNCE_WALL;playWall();}
+        if(b.y+BALL_RADIUS>H){b.y=H-BALL_RADIUS;b.vy=-Math.abs(b.vy)*BOUNCE_WALL;playWall();}
 
         const tryHit=(p:BarPaddle,isP1:boolean)=>{
           if(!p.active)return;
@@ -1264,7 +1267,8 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
           if(spd>MAX_BALL_SPD){b.vx=b.vx/spd*MAX_BALL_SPD;b.vy=b.vy/spd*MAX_BALL_SPD;}
           b.x+=col.nx*col.depth; b.y+=col.ny*col.depth;
           b.lastHitAt=now; p.lastHitAt=now;
-          if(spd>=SMASH_SPD) gs.hitFx.push({x:b.x,y:b.y,t:now,spd,isP1});
+          if(spd>=SMASH_SPD){gs.hitFx.push({x:b.x,y:b.y,t:now,spd,isP1});playSmash();}
+          else{playHit(spd);}
         };
         tryHit(gs.p1,true); tryHit(gs.p2,false);
 
@@ -1278,6 +1282,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
           else gs.lives.p2=Math.max(0,gs.lives.p2-1);
           const loserName=outLoser===1?names.p1:names.p2;
           gs.lifeFx.push({loser:outLoser,t:now,name:loserName});
+          playLifeLost();
 
           if((gs.lives.p1<=0||gs.lives.p2<=0)&&!setEndedRef.current){
             setEndedRef.current=true;
@@ -1384,7 +1389,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
       <canvas ref={canvasRef} style={{display:"block",width:"100%",height:"100%"}}/>
 
       {phase==="splash"&&(
-        <GameSplash names={localNames} onStart={()=>initMPRef.current()} onBack={onBack}/>
+        <GameSplash names={localNames} onStart={()=>{resumeAudio();initMPRef.current();}} onBack={onBack}/>
       )}
 
       {phase==="loading"&&(
