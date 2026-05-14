@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="frame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f0ff"/>
+      <stop offset="100%" stop-color="#ff2d78"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#8b3500"/>
+      <stop offset="100%" stop-color="#5a1e00"/>
+    </linearGradient>
+    <radialGradient id="ball" cx="35%" cy="30%">
+      <stop offset="0%" stop-color="#fff8c0"/>
+      <stop offset="60%" stop-color="#ffe600"/>
+      <stop offset="100%" stop-color="#cc9900"/>
+    </radialGradient>
+    <radialGradient id="ballGlow" cx="50%" cy="50%">
+      <stop offset="0%" stop-color="#ffe600" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#ffe600" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="stringsClip">
+      <ellipse cx="26" cy="23" rx="13" ry="15"/>
+    </clipPath>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="1.5" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="64" height="64" rx="14" fill="#060e06"/>
+
+  <!-- Ball glow halo -->
+  <circle cx="50" cy="15" r="11" fill="url(#ballGlow)"/>
+
+  <!-- Racket string bed (clipped to head shape) -->
+  <g clip-path="url(#stringsClip)" opacity="0.5">
+    <line x1="13" y1="17" x2="39" y2="17" stroke="#00f0ff" stroke-width="1.1"/>
+    <line x1="13" y1="22" x2="39" y2="22" stroke="#00f0ff" stroke-width="1.1"/>
+    <line x1="13" y1="27" x2="39" y2="27" stroke="#00f0ff" stroke-width="1.1"/>
+    <line x1="21" y1="8"  x2="21" y2="38" stroke="#00f0ff" stroke-width="1.1"/>
+    <line x1="26" y1="8"  x2="26" y2="38" stroke="#00f0ff" stroke-width="1.1"/>
+    <line x1="31" y1="8"  x2="31" y2="38" stroke="#00f0ff" stroke-width="1.1"/>
+  </g>
+
+  <!-- Racket frame -->
+  <ellipse cx="26" cy="23" rx="13" ry="15" fill="none" stroke="url(#frame)" stroke-width="3" filter="url(#glow)"/>
+
+  <!-- Throat -->
+  <path d="M23.5 37 Q22 41 23.5 44 L28.5 44 Q30 41 28.5 37 Z" fill="#5a1e00"/>
+
+  <!-- Handle -->
+  <rect x="23.5" y="43" width="5" height="15" rx="2.5" fill="url(#handle)"/>
+  <!-- Grip wraps -->
+  <line x1="23.5" y1="47" x2="28.5" y2="47" stroke="#ff2d78" stroke-width="1.2" opacity="0.6"/>
+  <line x1="23.5" y1="51" x2="28.5" y2="51" stroke="#ff2d78" stroke-width="1.2" opacity="0.6"/>
+  <line x1="23.5" y1="55" x2="28.5" y2="55" stroke="#ff2d78" stroke-width="1.2" opacity="0.6"/>
+  <!-- End cap -->
+  <rect x="22.5" y="57" width="7" height="4" rx="2" fill="#ff2d78" opacity="0.8"/>
+
+  <!-- Ball -->
+  <circle cx="50" cy="15" r="8" fill="url(#ball)" filter="url(#glow)"/>
+  <!-- Ball shine -->
+  <circle cx="47.5" cy="12.5" r="2.5" fill="white" opacity="0.45"/>
+</svg>
