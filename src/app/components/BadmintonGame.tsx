@@ -3,11 +3,11 @@ import { useEffect, useRef, useState, useCallback } from "react";
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
-const GRAVITY      = 0.04;   // near-zero — ball floats horizontally
-const BOUNCE_WALL  = 0.90;   // top/bottom wall bounce
+const GRAVITY      = 0.04;
+const BOUNCE_WALL  = 0.90;
 const BALL_RADIUS  = 15;
-const RACKET_RX    = 30;     // racket head X semi-axis
-const RACKET_RY    = 34;     // racket head Y semi-axis
+const RACKET_RX    = 30;
+const RACKET_RY    = 34;
 const HANDLE_LEN   = 58;
 const HANDLE_W     = 13;
 const MIN_HIT_SPD  = 7;
@@ -18,7 +18,10 @@ const SMOOTH_ANG   = 0.22;
 const MAX_LIVES    = 10;
 const HIT_COOLDOWN = 130;
 const MAX_SETS     = 3;
-const HUD_H        = 115;    // pixels reserved for HUD at top
+const HUD_H        = 115;
+const SMASH_SPD    = 14;     // speed threshold for smash fx
+const HIT_FX_DUR   = 580;    // ms hit effect lasts
+const LIFE_FX_DUR  = 1600;   // ms life-lost effect lasts
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Colors — fun neon arcade style
@@ -44,15 +47,19 @@ interface BarPaddle {
   x:number; y:number; angle:number;
   targetX:number; targetY:number; targetAngle:number;
   prevX:number; prevY:number; active:boolean;
+  lastHitAt:number;
 }
+interface HitFx  { x:number; y:number; t:number; spd:number; isP1:boolean; }
+interface LifeFx { loser:1|2; t:number; name:string; }
 interface GameState {
   ball:Ball; p1:BarPaddle; p2:BarPaddle;
   lives:{ p1:number; p2:number };
   spawnVX:number; spawnVY:number;
   resetting:boolean; resetStart:number; lastLoser:1|2|null;
   running:boolean;
+  hitFx:HitFx[]; lifeFx:LifeFx[];
 }
-type Phase = "loading"|"running"|"set_over"|"final_round"|"match_over"|"error";
+type Phase = "loading"|"intro"|"running"|"set_over"|"match_over"|"error";
 interface PlayerNames { p1:string; p2:string; }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -68,7 +75,7 @@ function loadScript(src:string):Promise<void> {
   });
 }
 function makePaddle():BarPaddle {
-  return{x:0,y:0,angle:0,targetX:0,targetY:0,targetAngle:0,prevX:0,prevY:0,active:false};
+  return{x:0,y:0,angle:0,targetX:0,targetY:0,targetAngle:0,prevX:0,prevY:0,active:false,lastHitAt:0};
 }
 function genSpawn(_W:number,_H:number):{vx:number;vy:number} {
   // Ball travels mostly horizontal; small random vertical component
@@ -118,76 +125,75 @@ function racketCollision(bx:number,by:number,px:number,py:number,angle:number) {
 // ─────────────────────────────────────────────────────────────────────────────
 function drawBg(ctx:CanvasRenderingContext2D,W:number,H:number,ballX:number){
   const fieldH=H-HUD_H;
+  const padX=W*0.03, padY=fieldH*0.07;
+  const cx=padX, cy=HUD_H+padY, cw=W-padX*2, ch=fieldH-padY*2;
 
-  // ── Base fill ──
-  ctx.fillStyle="#1a0070"; ctx.fillRect(0,0,W,HUD_H);
-  const floor=ctx.createLinearGradient(0,HUD_H,0,H);
-  floor.addColorStop(0,"#2e1fa0"); floor.addColorStop(0.5,"#251888"); floor.addColorStop(1,"#1c1070");
-  ctx.fillStyle=floor; ctx.fillRect(0,HUD_H,W,fieldH);
+  // ── Out-of-bounds surround (full canvas — HUD floats on top) ──
+  ctx.fillStyle="#1e4d10"; ctx.fillRect(0,0,W,H);
 
-  // ── P1 left tint (cyan) ──
-  const p1t=ctx.createLinearGradient(0,0,W*0.45,0);
-  p1t.addColorStop(0,"rgba(0,240,255,0.16)"); p1t.addColorStop(1,"transparent");
-  ctx.fillStyle=p1t; ctx.fillRect(0,HUD_H,W/2,fieldH);
+  // ── Main court surface — bright green ──
+  ctx.fillStyle="#4caa20"; ctx.fillRect(cx,cy,cw,ch);
 
-  // ── P2 right tint (pink) ──
-  const p2t=ctx.createLinearGradient(W,0,W*0.55,0);
-  p2t.addColorStop(0,"rgba(255,45,120,0.16)"); p2t.addColorStop(1,"transparent");
-  ctx.fillStyle=p2t; ctx.fillRect(W/2,HUD_H,W/2,fieldH);
+  // ── Right half slightly different shade ──
+  ctx.fillStyle="rgba(0,0,0,0.06)"; ctx.fillRect(W/2,cy,cw/2,ch);
 
-  // ── Danger zone glow: left wall (P1 defense) ──
-  const leftDanger=Math.max(0,1-ballX/(W*0.28));
+  // ── Danger flash: left wall (P1 out zone) ──
+  const leftDanger=Math.max(0,1-ballX/(W*0.22));
   if(leftDanger>0){
-    const lg=ctx.createLinearGradient(0,0,W*0.28,0);
-    lg.addColorStop(0,`rgba(0,240,255,${leftDanger*0.3})`); lg.addColorStop(1,"transparent");
-    ctx.fillStyle=lg; ctx.fillRect(0,HUD_H,W*0.28,fieldH);
-    ctx.fillStyle=`rgba(0,240,255,${leftDanger*0.7})`;
-    ctx.fillRect(0,HUD_H,4,fieldH);
+    const lg=ctx.createLinearGradient(cx,0,cx+cw*0.28,0);
+    lg.addColorStop(0,`rgba(255,60,40,${leftDanger*0.4})`); lg.addColorStop(1,"transparent");
+    ctx.fillStyle=lg; ctx.fillRect(cx,cy,cw*0.28,ch);
+    ctx.fillStyle=`rgba(255,80,40,${leftDanger*0.85})`; ctx.fillRect(cx,cy,5,ch);
   }
-  // ── Danger zone glow: right wall (P2 defense) ──
-  const rightDanger=Math.max(0,1-(W-ballX)/(W*0.28));
+  // ── Danger flash: right wall (P2 out zone) ──
+  const rightDanger=Math.max(0,1-(W-ballX)/(W*0.22));
   if(rightDanger>0){
-    const rg=ctx.createLinearGradient(W,0,W*0.72,0);
-    rg.addColorStop(0,`rgba(255,45,120,${rightDanger*0.3})`); rg.addColorStop(1,"transparent");
-    ctx.fillStyle=rg; ctx.fillRect(W*0.72,HUD_H,W*0.28,fieldH);
-    ctx.fillStyle=`rgba(255,45,120,${rightDanger*0.7})`;
-    ctx.fillRect(W-4,HUD_H,4,fieldH);
+    const rg=ctx.createLinearGradient(cx+cw,0,cx+cw*0.72,0);
+    rg.addColorStop(0,`rgba(255,60,40,${rightDanger*0.4})`); rg.addColorStop(1,"transparent");
+    ctx.fillStyle=rg; ctx.fillRect(cx+cw*0.72,cy,cw*0.28,ch);
+    ctx.fillStyle=`rgba(255,80,40,${rightDanger*0.85})`; ctx.fillRect(cx+cw-5,cy,5,ch);
   }
 
-  // ── Boundary lines: top and bottom of play field ──
+  // ── Court lines ──
   ctx.save();
-  ctx.strokeStyle="rgba(255,255,255,0.55)"; ctx.lineWidth=2.5;
-  ctx.shadowColor="rgba(255,255,255,0.35)"; ctx.shadowBlur=6;
-  ctx.beginPath(); ctx.moveTo(0,HUD_H+2); ctx.lineTo(W,HUD_H+2); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(0,H-2); ctx.lineTo(W,H-2); ctx.stroke();
-  ctx.shadowBlur=0;
+  ctx.strokeStyle="rgba(255,255,255,0.95)"; ctx.lineWidth=3;
+  ctx.shadowColor="rgba(255,255,255,0.5)"; ctx.shadowBlur=5;
 
-  // ── Center dashed vertical reference ──
-  ctx.strokeStyle="rgba(255,255,255,0.15)"; ctx.lineWidth=1.5;
-  ctx.setLineDash([18,10]);
-  ctx.beginPath(); ctx.moveTo(W/2,HUD_H); ctx.lineTo(W/2,H); ctx.stroke();
-  ctx.setLineDash([]);
+  // Outer boundary
+  ctx.strokeRect(cx,cy,cw,ch);
 
-  // ── Left/right OUT markers (small bracket on each wall) ──
-  const bH=32;
-  [[6,HUD_H+20],[6,H-20-bH]].forEach(([x,y])=>{
-    ctx.strokeStyle=`rgba(0,240,255,${0.3+leftDanger*0.5})`; ctx.lineWidth=2;
-    ctx.beginPath(); ctx.moveTo(x+bH,y); ctx.lineTo(x,y); ctx.lineTo(x,y+bH); ctx.stroke();
+  // Center net line
+  ctx.beginPath(); ctx.moveTo(W/2,cy); ctx.lineTo(W/2,cy+ch); ctx.stroke();
+
+  // Short service lines (~22% of half-width from center, both sides)
+  const svcOff=cw*0.22;
+  ctx.lineWidth=2; ctx.shadowBlur=3;
+  [W/2-svcOff,W/2+svcOff].forEach(x=>{
+    ctx.beginPath(); ctx.moveTo(x,cy); ctx.lineTo(x,cy+ch); ctx.stroke();
   });
-  [[W-6,HUD_H+20],[W-6,H-20-bH]].forEach(([x,y])=>{
-    ctx.strokeStyle=`rgba(255,45,120,${0.3+rightDanger*0.5})`; ctx.lineWidth=2;
-    ctx.beginPath(); ctx.moveTo(x-bH,y); ctx.lineTo(x,y); ctx.lineTo(x,y+bH); ctx.stroke();
-  });
+
+  // Center line in each service box (horizontal midpoint)
+  const midY=cy+ch/2;
+  ctx.beginPath(); ctx.moveTo(W/2-svcOff,midY); ctx.lineTo(W/2,midY); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(W/2,midY); ctx.lineTo(W/2+svcOff,midY); ctx.stroke();
+
+  // Back lines (~5% from each back wall)
+  const backOff=cw*0.045;
+  ctx.lineWidth=1.5; ctx.strokeStyle="rgba(255,255,255,0.6)"; ctx.shadowBlur=0;
+  ctx.beginPath(); ctx.moveTo(cx+backOff,cy); ctx.lineTo(cx+backOff,cy+ch); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx+cw-backOff,cy); ctx.lineTo(cx+cw-backOff,cy+ch); ctx.stroke();
+
+  // Singles sidelines (~8% inset from top and bottom)
+  const sideOff=ch*0.08;
+  ctx.strokeStyle="rgba(255,255,255,0.55)"; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(cx,cy+sideOff); ctx.lineTo(cx+cw,cy+sideOff); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx,cy+ch-sideOff); ctx.lineTo(cx+cw,cy+ch-sideOff); ctx.stroke();
+
+  // Center mark ticks on net
+  ctx.strokeStyle="rgba(255,255,255,0.95)"; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.moveTo(W/2-8,midY); ctx.lineTo(W/2+8,midY); ctx.stroke();
+
   ctx.restore();
-
-  // ── Subtle star specks ──
-  ctx.globalAlpha=0.3;
-  for(let i=0;i<50;i++){
-    const sx=((i*137+17)%W), sy=HUD_H+((i*71+31)%fieldH);
-    ctx.fillStyle=i%3===0?"#00f0ff":i%3===1?"#ff2d78":"#fff";
-    ctx.fillRect(sx,sy,i%7===0?2:1,i%7===0?2:1);
-  }
-  ctx.globalAlpha=1;
 }
 
 function rrect(ctx:CanvasRenderingContext2D,x:number,y:number,w:number,h:number,r:number){
@@ -198,20 +204,23 @@ function rrect(ctx:CanvasRenderingContext2D,x:number,y:number,w:number,h:number,
   ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y); ctx.closePath();
 }
 
-function drawRacket(ctx:CanvasRenderingContext2D,p:BarPaddle,color:string,_glow:string,label:string){
+function drawRacket(ctx:CanvasRenderingContext2D,p:BarPaddle,color:string,_glow:string,label:string,hitAt:number,now:number){
   if(!p.active)return;
   const RX=RACKET_RX, RY=RACKET_RY;
+  const hitAge=now-hitAt;
+  const hitGlow=hitAge<400?Math.pow(1-hitAge/400,1.5):0;
 
   ctx.save();
   ctx.translate(p.x,p.y);
   ctx.rotate(p.angle);
 
-  // ── Outer glow halo ──
+  // ── Outer glow halo (boosted on hit) ──
   ctx.save();
-  const haloG=ctx.createRadialGradient(0,0,RY*0.5,0,0,RY+28);
-  haloG.addColorStop(0,color+"55"); haloG.addColorStop(1,"transparent");
-  ctx.fillStyle=haloG; ctx.shadowColor=color; ctx.shadowBlur=30;
-  ctx.beginPath(); ctx.ellipse(0,0,RX+28,RY+28,0,0,Math.PI*2); ctx.fill();
+  const haloR=RY+28+hitGlow*40;
+  const haloG=ctx.createRadialGradient(0,0,RY*0.5,0,0,haloR);
+  haloG.addColorStop(0,color+(hitGlow>0.3?"cc":"55")); haloG.addColorStop(1,"transparent");
+  ctx.fillStyle=haloG; ctx.shadowColor=color; ctx.shadowBlur=hitGlow>0?60:30;
+  ctx.beginPath(); ctx.ellipse(0,0,RX+28+hitGlow*30,haloR,0,0,Math.PI*2); ctx.fill();
   ctx.restore();
 
   // ── Handle shaft ──
@@ -242,6 +251,16 @@ function drawRacket(ctx:CanvasRenderingContext2D,p:BarPaddle,color:string,_glow:
   ctx.moveTo(-7,RY-3); ctx.quadraticCurveTo(-11,RY-16,-5,RY-26);
   ctx.lineTo(5,RY-26); ctx.quadraticCurveTo(11,RY-16,7,RY-3); ctx.closePath(); ctx.fill();
   ctx.restore();
+
+  // ── Hit flash ring (smash glow) ──
+  if(hitGlow>0.05){
+    ctx.save();
+    ctx.globalAlpha=hitGlow*0.85;
+    ctx.strokeStyle=color; ctx.lineWidth=4+hitGlow*8;
+    ctx.shadowColor=color; ctx.shadowBlur=30+hitGlow*40;
+    ctx.beginPath(); ctx.ellipse(0,0,RX+2,RY+2,0,0,Math.PI*2); ctx.stroke();
+    ctx.restore();
+  }
 
   // ── Frame ring ──
   ctx.save();
@@ -334,91 +353,220 @@ function drawHUD(
   setNum:number,
   names:PlayerNames,
 ){
-  const nx=W/2, hudH=115;
-  // HUD background — solid dark strip so text is always readable
-  ctx.fillStyle="rgba(8,0,40,0.96)"; ctx.fillRect(0,0,W,hudH);
-  // Bottom border of HUD — bright so it clearly separates from court
-  ctx.strokeStyle="rgba(160,120,255,0.8)"; ctx.lineWidth=2;
-  ctx.shadowColor="rgba(160,120,255,0.6)"; ctx.shadowBlur=8;
-  ctx.beginPath(); ctx.moveTo(0,hudH); ctx.lineTo(W,hudH); ctx.stroke();
-  ctx.shadowBlur=0;
-  // Center divider
-  ctx.fillStyle="rgba(160,120,255,0.35)"; ctx.fillRect(nx-1,8,2,hudH-16);
+  const cardW=Math.min(220,W*0.28), cardH=88, margin=14, topY=12, radius=14;
+  const pad=14;
 
-  // Player labels
-  ctx.font="bold 13px 'Special Elite',monospace";
-  ctx.textAlign="center";
-  ctx.fillStyle=C.p1; ctx.shadowColor=C.p1; ctx.shadowBlur=10;
-  ctx.fillText(names.p1.toUpperCase(),nx/2,26);
-  ctx.fillStyle=C.p2; ctx.shadowColor=C.p2; ctx.shadowBlur=10;
-  ctx.fillText(names.p2.toUpperCase(),nx+nx/2,26);
-  ctx.shadowBlur=0;
-
-  // Lives count
-  ctx.font="bold 20px 'Playfair Display',Georgia,serif";
-  ctx.fillStyle="#fff"; ctx.textAlign="center";
-  ctx.fillText(`♥ × ${lives.p1}`,nx/2,52);
-  ctx.fillText(`♥ × ${lives.p2}`,nx+nx/2,52);
-
-  // Lives dots
-  const dotR=5, gap=13, totalW=(MAX_LIVES-1)*gap, dotsY=82;
-  const p1sx=nx/2-totalW/2;
-  for(let i=0;i<MAX_LIVES;i++){
-    const alive=i<lives.p1;
-    ctx.save();
-    if(alive){ctx.shadowColor=C.liveFill1;ctx.shadowBlur=9;ctx.fillStyle=C.liveFill1;}
-    else{ctx.fillStyle=C.liveEmpty;}
-    ctx.beginPath(); ctx.arc(p1sx+i*gap,dotsY,dotR,0,Math.PI*2); ctx.fill();
-    if(alive){ctx.globalAlpha=.4;ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(p1sx+i*gap-2,dotsY-2,dotR*.38,0,Math.PI*2);ctx.fill();}
-    ctx.restore();
-  }
-  const p2sx=nx+nx/2-totalW/2;
-  for(let i=0;i<MAX_LIVES;i++){
-    const alive=i<lives.p2;
-    ctx.save();
-    if(alive){ctx.shadowColor=C.liveFill2;ctx.shadowBlur=9;ctx.fillStyle=C.liveFill2;}
-    else{ctx.fillStyle=C.liveEmpty;}
-    ctx.beginPath(); ctx.arc(p2sx+i*gap,dotsY,dotR,0,Math.PI*2); ctx.fill();
-    if(alive){ctx.globalAlpha=.4;ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(p2sx+i*gap-2,dotsY-2,dotR*.38,0,Math.PI*2);ctx.fill();}
-    ctx.restore();
-  }
-
-  // Center: set info
+  // ── P1 card (left) ──
   ctx.save();
-  ctx.font="bold 11px 'Special Elite',monospace";
-  ctx.fillStyle="rgba(180,160,255,.8)"; ctx.textAlign="center";
-  ctx.fillText(`SET ${setNum} OF ${MAX_SETS}`,nx,22);
-  const sdotR=6, sdotGap=18;
-  const p1WinX=nx-sdotGap-sdotR, p2WinX=nx+sdotGap+sdotR;
-  for(let s=0;s<2;s++){
-    ctx.fillStyle=s<sets.p1?"#00f0ff":"rgba(80,60,160,.2)";
-    ctx.shadowColor=s<sets.p1?"#00f0ff":"transparent"; ctx.shadowBlur=s<sets.p1?10:0;
-    ctx.beginPath(); ctx.arc(p1WinX-s*sdotGap,44,sdotR,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle=s<sets.p2?"#ff2d78":"rgba(80,60,160,.2)";
-    ctx.shadowColor=s<sets.p2?"#ff2d78":"transparent"; ctx.shadowBlur=s<sets.p2?10:0;
-    ctx.beginPath(); ctx.arc(p2WinX+s*sdotGap,44,sdotR,0,Math.PI*2); ctx.fill();
+  rrect(ctx,margin,topY,cardW,cardH,radius);
+  ctx.fillStyle="rgba(0,0,0,0.52)"; ctx.fill();
+  ctx.strokeStyle="rgba(0,240,255,0.25)"; ctx.lineWidth=1.5; ctx.stroke();
+  // left accent bar
+  rrect(ctx,margin,topY+10,4,cardH-20,2);
+  ctx.fillStyle=C.p1; ctx.fill();
+  // name
+  ctx.font="bold 14px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="left"; ctx.fillStyle="#fff"; ctx.shadowBlur=0;
+  const p1Name=names.p1.length>12?names.p1.slice(0,12)+"…":names.p1;
+  ctx.fillText(p1Name,margin+pad+4,topY+26);
+  // lives fraction — small, right-aligned inside card
+  ctx.font="12px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="right"; ctx.fillStyle="rgba(255,255,255,0.55)";
+  ctx.fillText(`${lives.p1}/${MAX_LIVES}`,margin+cardW-pad,topY+26);
+  // health bar track
+  const barX=margin+pad+4, barY=topY+36, barW=cardW-pad*2-4, barH=7;
+  rrect(ctx,barX,barY,barW,barH,barH/2);
+  ctx.fillStyle="rgba(255,255,255,0.12)"; ctx.fill();
+  // health bar fill
+  const p1fill=Math.max(0,lives.p1/MAX_LIVES)*barW;
+  if(p1fill>0){
+    rrect(ctx,barX,barY,p1fill,barH,barH/2);
+    const g1=ctx.createLinearGradient(barX,0,barX+barW,0);
+    g1.addColorStop(0,"#00f0ff"); g1.addColorStop(1,"#00c8dd");
+    ctx.fillStyle=g1; ctx.fill();
   }
-  ctx.shadowBlur=0;
-  ctx.font="bold 12px 'Playfair Display',Georgia,serif";
-  ctx.fillStyle="rgba(180,160,255,.55)"; ctx.textAlign="center";
-  ctx.fillText("VS",nx,76);
+  // set dots
+  const sdR=5, sdGap=13, sdY=topY+cardH-18;
+  for(let s=0;s<2;s++){
+    ctx.beginPath(); ctx.arc(barX+s*(sdR*2+sdGap)+sdR,sdY,sdR,0,Math.PI*2);
+    ctx.fillStyle=s<sets.p1?C.p1:"rgba(255,255,255,0.12)"; ctx.fill();
+  }
+  ctx.font="11px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="left"; ctx.fillStyle="rgba(255,255,255,0.4)";
+  ctx.fillText("SETS WON",barX+sdR*2+sdGap*2+8,sdY+4);
+  ctx.restore();
+
+  // ── P2 card (right) ──
+  const p2cardX=W-margin-cardW;
+  ctx.save();
+  rrect(ctx,p2cardX,topY,cardW,cardH,radius);
+  ctx.fillStyle="rgba(0,0,0,0.52)"; ctx.fill();
+  ctx.strokeStyle="rgba(255,45,120,0.25)"; ctx.lineWidth=1.5; ctx.stroke();
+  // right accent bar
+  rrect(ctx,p2cardX+cardW-4,topY+10,4,cardH-20,2);
+  ctx.fillStyle=C.p2; ctx.fill();
+  // name
+  ctx.font="bold 14px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="left"; ctx.fillStyle="#fff";
+  const p2Name=names.p2.length>12?names.p2.slice(0,12)+"…":names.p2;
+  ctx.fillText(p2Name,p2cardX+pad,topY+26);
+  // lives fraction
+  ctx.font="12px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="right"; ctx.fillStyle="rgba(255,255,255,0.55)";
+  ctx.fillText(`${lives.p2}/${MAX_LIVES}`,p2cardX+cardW-pad-8,topY+26);
+  // health bar track
+  const b2X=p2cardX+pad, b2Y=topY+36, b2W=cardW-pad*2-8;
+  rrect(ctx,b2X,b2Y,b2W,barH,barH/2);
+  ctx.fillStyle="rgba(255,255,255,0.12)"; ctx.fill();
+  // health bar fill
+  const p2fill=Math.max(0,lives.p2/MAX_LIVES)*b2W;
+  if(p2fill>0){
+    rrect(ctx,b2X,b2Y,p2fill,barH,barH/2);
+    const g2=ctx.createLinearGradient(b2X,0,b2X+b2W,0);
+    g2.addColorStop(0,"#ff2d78"); g2.addColorStop(1,"#cc1055");
+    ctx.fillStyle=g2; ctx.fill();
+  }
+  // set dots
+  const sd2Y=topY+cardH-18;
+  for(let s=0;s<2;s++){
+    ctx.beginPath(); ctx.arc(b2X+s*(sdR*2+sdGap)+sdR,sd2Y,sdR,0,Math.PI*2);
+    ctx.fillStyle=s<sets.p2?C.p2:"rgba(255,255,255,0.12)"; ctx.fill();
+  }
+  ctx.font="11px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="left"; ctx.fillStyle="rgba(255,255,255,0.4)";
+  ctx.fillText("SETS WON",b2X+sdR*2+sdGap*2+8,sd2Y+4);
+  ctx.restore();
+
+  // ── Center pill: SET indicator ──
+  const pillW=96, pillH=38, pillX=W/2-pillW/2, pillY=topY+(cardH-pillH)/2;
+  ctx.save();
+  rrect(ctx,pillX,pillY,pillW,pillH,pillH/2);
+  ctx.fillStyle="rgba(0,0,0,0.55)"; ctx.fill();
+  ctx.strokeStyle="rgba(255,255,255,0.12)"; ctx.lineWidth=1; ctx.stroke();
+  ctx.font="bold 10px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.textAlign="center"; ctx.fillStyle="rgba(255,255,255,0.45)";
+  ctx.fillText(`SET ${setNum} / ${MAX_SETS}`,W/2,pillY+14);
+  ctx.font="bold 16px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+  ctx.fillStyle="#fff";
+  ctx.fillText("VS",W/2,pillY+32);
   ctx.restore();
 }
 
-function drawCountdown(ctx:CanvasRenderingContext2D,W:number,H:number,remaining:number,loser:1|2|null,names:PlayerNames){
-  if(loser!==null){
-    const name=loser===1?names.p1:names.p2;
-    const col=loser===1?"rgba(255,45,120,.85)":"rgba(0,240,255,.85)";
-    ctx.save(); ctx.font="bold 28px 'Playfair Display',Georgia,serif";
-    ctx.fillStyle=col; ctx.textAlign="center";
-    ctx.shadowColor=col; ctx.shadowBlur=18;
-    ctx.fillText(`— ${name} loses a life! —`,W/2,H/2-68); ctx.restore();
+function drawHitFx(ctx:CanvasRenderingContext2D,hitFx:HitFx[],now:number){
+  for(let i=hitFx.length-1;i>=0;i--){
+    const fx=hitFx[i];
+    const age=now-fx.t;
+    if(age>HIT_FX_DUR){hitFx.splice(i,1);continue;}
+    const p=age/HIT_FX_DUR;
+    const alpha=Math.pow(1-p,0.75);
+    const col=fx.isP1?C.p1:C.p2;
+    const sr=Math.min(1,fx.spd/MAX_BALL_SPD);
+    ctx.save();
+    ctx.translate(fx.x,fx.y);
+
+    // Shockwave ring 1
+    const r1=(sr*55+20)*(1+p*3.5);
+    ctx.beginPath(); ctx.arc(0,0,r1,0,Math.PI*2);
+    ctx.strokeStyle=col; ctx.lineWidth=3.5*(1-p);
+    ctx.shadowColor=col; ctx.shadowBlur=20; ctx.globalAlpha=alpha*0.9; ctx.stroke();
+
+    // Shockwave ring 2 (inner, white)
+    const r2=r1*0.55;
+    ctx.beginPath(); ctx.arc(0,0,r2,0,Math.PI*2);
+    ctx.strokeStyle="#fff"; ctx.lineWidth=2*(1-p);
+    ctx.shadowBlur=10; ctx.globalAlpha=alpha*0.55; ctx.stroke();
+
+    // Burst lines
+    const nLines=sr>0.55?12:8;
+    const lineLen=sr*50*(1+p*0.6);
+    ctx.globalAlpha=alpha*0.7; ctx.shadowBlur=0;
+    for(let j=0;j<nLines;j++){
+      const a=(j/nLines)*Math.PI*2;
+      const rs=r1*0.38;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a)*rs,Math.sin(a)*rs);
+      ctx.lineTo(Math.cos(a)*(rs+lineLen),Math.sin(a)*(rs+lineLen));
+      ctx.strokeStyle=p<0.3?col:"rgba(255,255,220,0.9)";
+      ctx.lineWidth=2.5*(1-p); ctx.stroke();
+    }
+
+    // "SMASH!" for fast hits
+    if(sr>0.7&&p<0.5){
+      const ta=p<0.12?p/0.12:(1-(p-0.12)/0.38);
+      ctx.globalAlpha=ta; ctx.shadowColor="#ffe600"; ctx.shadowBlur=28;
+      ctx.font=`bold ${Math.round(24+sr*10)}px -apple-system,BlinkMacSystemFont,sans-serif`;
+      ctx.textAlign="center"; ctx.fillStyle="#ffe600";
+      ctx.fillText("SMASH!",0,-r1*0.7-p*25);
+    }
+    ctx.restore();
   }
-  if(remaining>0){
-    ctx.save(); ctx.font="bold 140px 'Playfair Display',Georgia,serif";
-    ctx.fillStyle="rgba(255,230,0,.15)"; ctx.textAlign="center";
-    ctx.shadowColor="rgba(255,230,0,.4)"; ctx.shadowBlur=40;
-    ctx.fillText(String(remaining),W/2,H/2+65); ctx.restore();
+}
+
+function drawLifeFx(ctx:CanvasRenderingContext2D,W:number,H:number,lifeFx:LifeFx[],now:number){
+  for(let i=lifeFx.length-1;i>=0;i--){
+    const fx=lifeFx[i];
+    const age=now-fx.t;
+    if(age>LIFE_FX_DUR){lifeFx.splice(i,1);continue;}
+    const p=age/LIFE_FX_DUR;
+    const isP1=fx.loser===1;
+    const sideX=isP1?0:W/2;
+    const fieldTop=HUD_H, fieldH=H-HUD_H;
+    const cx=isP1?W/4:W*3/4, cy=fieldTop+fieldH/2;
+
+    // Side overlay
+    let oa;
+    if(p<0.10)oa=p/0.10*0.5;
+    else if(p<0.45)oa=0.25;
+    else oa=(1-p)/0.55*0.25;
+    ctx.fillStyle=`rgba(210,20,20,${oa})`; ctx.fillRect(sideX,fieldTop,W/2,fieldH);
+
+    // Edge flash bar
+    if(p<0.65){
+      const ea=p<0.12?p/0.12:(1-(p-0.12)/0.53);
+      ctx.fillStyle=`rgba(255,55,55,${ea*0.9})`;
+      ctx.fillRect(isP1?0:W-6,fieldTop,6,fieldH);
+    }
+
+    // Animated card — punch-in then float up
+    const td=LIFE_FX_DUR*0.78;
+    if(age<td){
+      const tp=age/td;
+      let scale,alpha,dy;
+      if(tp<0.13){scale=1.7-0.7*(tp/0.13);alpha=tp/0.13;dy=0;}
+      else if(tp<0.6){scale=1;alpha=1;dy=0;}
+      else{const o=(tp-0.6)/0.4;scale=1+o*0.08;alpha=1-o;dy=-o*55;}
+
+      ctx.save();
+      ctx.translate(cx,cy+dy);
+      ctx.scale(scale,scale);
+
+      // Card
+      const cw=Math.min(220,W*0.32),ch=96;
+      rrect(ctx,-cw/2,-ch/2,cw,ch,18);
+      ctx.fillStyle=`rgba(0,0,0,${alpha*0.78})`; ctx.fill();
+      ctx.strokeStyle=`rgba(255,60,60,${alpha*0.7})`; ctx.lineWidth=2.5; ctx.stroke();
+
+      // Top label
+      ctx.textAlign="center";
+      ctx.font=`600 10px -apple-system,BlinkMacSystemFont,sans-serif`;
+      ctx.fillStyle=`rgba(255,255,255,${alpha*0.4})`;
+      ctx.letterSpacing="0.4em";
+      ctx.fillText("LOST A LIFE",0,-24);
+
+      // Player name
+      ctx.font=`bold 22px -apple-system,BlinkMacSystemFont,sans-serif`;
+      ctx.fillStyle=`rgba(255,75,75,${alpha})`;
+      ctx.shadowColor=`rgba(255,30,30,0.8)`; ctx.shadowBlur=22;
+      ctx.fillText(fx.name,0,5);
+
+      // Hearts
+      ctx.font=`bold 14px -apple-system,BlinkMacSystemFont,sans-serif`;
+      ctx.fillStyle=`rgba(255,100,100,${alpha*0.75})`;
+      ctx.shadowBlur=0;
+      ctx.fillText("♥ − 1",0,30);
+
+      ctx.restore();
+    }
   }
 }
 
@@ -685,6 +833,165 @@ function MatchOverOverlay({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// VS Intro Screen
+// ─────────────────────────────────────────────────────────────────────────────
+function VSIntro({names,setNum,onDone}:{names:PlayerNames;setNum:number;onDone:()=>void}){
+  const [visible,setVisible]=useState(false);
+  const [exiting,setExiting]=useState(false);
+  useEffect(()=>{
+    const t0=setTimeout(()=>setVisible(true),60);
+    const t1=setTimeout(()=>setExiting(true),2300);
+    const t2=setTimeout(()=>onDone(),2900);
+    return()=>{clearTimeout(t0);clearTimeout(t1);clearTimeout(t2);};
+  },[]);
+  const label=setNum===MAX_SETS?"FINAL SET":`SET ${setNum}`;
+  const dur=(p:string)=>({transition:`all 0.65s cubic-bezier(0.16,1,0.3,1) ${p}`});
+  return(
+    <div style={{
+      position:"absolute",inset:0,zIndex:200,
+      background:"rgba(0,0,0,0.72)",
+      display:"flex",alignItems:"center",justifyContent:"center",
+      opacity:exiting?0:1,transition:"opacity 0.6s ease",
+    }}>
+      {/* set label */}
+      <div style={{
+        position:"absolute",top:"18%",
+        fontFamily:"system-ui,-apple-system,sans-serif",
+        fontWeight:600,fontSize:12,letterSpacing:"0.5em",
+        color:"rgba(255,255,255,0.45)",textTransform:"uppercase" as const,
+        opacity:visible?1:0,...dur("0.3s"),
+      }}>{label}</div>
+
+      {/* P1 name */}
+      <div style={{
+        position:"absolute",left:"8%",textAlign:"left",
+        fontFamily:"system-ui,-apple-system,sans-serif",
+        fontWeight:900,fontSize:"clamp(32px,4.5vw,68px)",
+        color:C.p1,textShadow:`0 0 50px ${C.p1}66`,
+        opacity:visible?1:0,
+        transform:visible?"translateX(0)":"translateX(-100px)",
+        ...dur("0s"),
+      }}>{names.p1}</div>
+
+      {/* VS */}
+      <div style={{
+        fontFamily:"system-ui,-apple-system,sans-serif",
+        fontWeight:900,fontSize:"clamp(22px,3vw,48px)",
+        color:"rgba(255,255,255,0.9)",letterSpacing:"0.08em",
+        opacity:visible?1:0,
+        transform:visible?"scale(1)":"scale(0.3)",
+        transition:`all 0.5s cubic-bezier(0.34,1.56,0.64,1) 0.25s`,
+        textShadow:"0 0 40px rgba(255,255,255,0.25)",
+      }}>VS</div>
+
+      {/* P2 name */}
+      <div style={{
+        position:"absolute",right:"8%",textAlign:"right",
+        fontFamily:"system-ui,-apple-system,sans-serif",
+        fontWeight:900,fontSize:"clamp(32px,4.5vw,68px)",
+        color:C.p2,textShadow:`0 0 50px ${C.p2}66`,
+        opacity:visible?1:0,
+        transform:visible?"translateX(0)":"translateX(100px)",
+        ...dur("0.1s"),
+      }}>{names.p2}</div>
+
+      {/* decorative divider */}
+      <div style={{
+        position:"absolute",bottom:"30%",
+        display:"flex",alignItems:"center",gap:14,
+        opacity:visible?1:0,...dur("0.5s"),
+      }}>
+        <div style={{width:70,height:1.5,background:`linear-gradient(to left,${C.p1},transparent)`}}/>
+        <div style={{width:5,height:5,borderRadius:"50%",background:"rgba(255,255,255,0.3)"}}/>
+        <div style={{width:70,height:1.5,background:`linear-gradient(to right,${C.p2},transparent)`}}/>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pause Menu
+// ─────────────────────────────────────────────────────────────────────────────
+function PauseMenu({names,onResume,onNamesChange,onExit}:{
+  names:PlayerNames;onResume:()=>void;onNamesChange:(n:PlayerNames)=>void;onExit:()=>void;
+}){
+  const [editing,setEditing]=useState(false);
+  const [draft,setDraft]=useState(names);
+  const card:React.CSSProperties={
+    background:"rgba(8,18,8,0.95)",
+    border:"1px solid rgba(255,255,255,0.1)",
+    borderRadius:20,padding:"32px 36px",
+    width:320,display:"flex",flexDirection:"column",
+    alignItems:"stretch",gap:12,
+    boxShadow:"0 32px 80px rgba(0,0,0,0.7)",
+  };
+  const pb:React.CSSProperties={
+    fontFamily:"system-ui,-apple-system,sans-serif",
+    fontSize:15,fontWeight:600,padding:"13px 20px",
+    borderRadius:12,cursor:"pointer",border:"1px solid rgba(255,255,255,0.1)",
+    background:"rgba(255,255,255,0.05)",color:"rgba(255,255,255,0.8)",
+    transition:"background 0.15s",textAlign:"center" as const,
+  };
+  const ni:React.CSSProperties={
+    fontFamily:"system-ui,-apple-system,sans-serif",
+    fontSize:15,fontWeight:600,padding:"11px 14px",
+    borderRadius:10,border:"1px solid rgba(255,255,255,0.15)",
+    background:"rgba(255,255,255,0.07)",color:"#fff",
+    width:"100%",boxSizing:"border-box" as const,outline:"none",
+  };
+  return(
+    <div style={{
+      position:"absolute",inset:0,zIndex:300,
+      background:"rgba(0,0,0,0.6)",backdropFilter:"blur(10px)",
+      display:"flex",alignItems:"center",justifyContent:"center",
+    }}>
+      <div style={card}>
+        <div style={{
+          fontFamily:"system-ui,-apple-system,sans-serif",
+          fontWeight:700,fontSize:11,letterSpacing:"0.45em",
+          color:"rgba(255,255,255,0.4)",textAlign:"center",marginBottom:8,
+        }}>PAUSED</div>
+        {!editing?(
+          <>
+            <button onClick={onResume} style={{...pb,background:"rgba(76,170,32,0.2)",
+              border:"1px solid rgba(76,170,32,0.45)",color:"#7dde3f"}}>
+              ▶  Resume
+            </button>
+            <button onClick={()=>{setDraft(names);setEditing(true);}} style={pb}>
+              ✎  Edit Player Names
+            </button>
+            <div style={{height:1,background:"rgba(255,255,255,0.07)",margin:"4px 0"}}/>
+            <button onClick={onExit} style={{...pb,color:"rgba(255,100,100,0.75)",
+              border:"1px solid rgba(255,80,80,0.18)"}}>
+              Exit to Menu
+            </button>
+          </>
+        ):(
+          <>
+            <div style={{display:"flex",flexDirection:"column" as const,gap:8}}>
+              <label style={{fontFamily:"system-ui",fontSize:10,letterSpacing:"0.3em",color:C.p1}}>PLAYER 1</label>
+              <input value={draft.p1} onChange={e=>setDraft(d=>({...d,p1:e.target.value}))}
+                style={{...ni,outlineColor:C.p1}}/>
+              <label style={{fontFamily:"system-ui",fontSize:10,letterSpacing:"0.3em",color:C.p2,marginTop:4}}>PLAYER 2</label>
+              <input value={draft.p2} onChange={e=>setDraft(d=>({...d,p2:e.target.value}))}
+                style={{...ni,outlineColor:C.p2}}/>
+            </div>
+            <div style={{display:"flex",gap:10,marginTop:4}}>
+              <button onClick={()=>setEditing(false)} style={{...pb,flex:1}}>Cancel</button>
+              <button onClick={()=>{onNamesChange(draft);setEditing(false);}}
+                style={{...pb,flex:1,background:"rgba(76,170,32,0.2)",
+                  border:"1px solid rgba(76,170,32,0.45)",color:"#7dde3f"}}>
+                Save
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Main Component
 // ─────────────────────────────────────────────────────────────────────────────
 export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:PlayerNames}){
@@ -697,6 +1004,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
     spawnVX:6, spawnVY:-7,
     resetting:false, resetStart:0, lastLoser:null,
     running:true,
+    hitFx:[], lifeFx:[],
   });
   const setsRef     = useRef<{p1:number;p2:number}>({p1:0,p2:0});
   const setNumRef   = useRef<number>(1);
@@ -704,32 +1012,37 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
   const phyActiveRef= useRef<boolean>(false);
   const landRef     = useRef<any>(null);
   const rafRef      = useRef<number>(0);
-  // Keep a stable ref to playerNames for the game loop
+  const pausedRef   = useRef<boolean>(false);
   const namesRef    = useRef<PlayerNames>(playerNames);
-  namesRef.current  = playerNames;
 
-  const [phase, setPhase]       = useState<Phase>("loading");
-  const [setWinner, setSetWinner] = useState<1|2|null>(null);
+  const [phase, setPhase]           = useState<Phase>("loading");
+  const [setWinner, setSetWinner]   = useState<1|2|null>(null);
   const [matchWinner, setMatchWinner] = useState<1|2|null>(null);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [errorMsg, setErrorMsg]     = useState("");
+  const [paused, setPaused]         = useState(false);
+  const [localNames, setLocalNames] = useState<PlayerNames>(playerNames);
+  namesRef.current = localNames;
 
   const beginSet = useCallback(()=>{
-    const canvas=canvasRef.current!;
     const gs=gsRef.current;
     setEndedRef.current=false;
     phyActiveRef.current=true;
     gs.lives={p1:MAX_LIVES,p2:MAX_LIVES};
-    const sv=genSpawn(canvas.width,canvas.height);
+    const sv=genSpawn(window.innerWidth,window.innerHeight);
     gs.spawnVX=sv.vx; gs.spawnVY=sv.vy;
-    const ctr=spawnCenter(canvas.width,canvas.height);
+    const ctr=spawnCenter(window.innerWidth,window.innerHeight);
     gs.ball={x:ctr.x,y:ctr.y,vx:0,vy:0,lastHitAt:0};
     gs.resetting=true; gs.resetStart=Date.now(); gs.lastLoser=null;
     setPhase("running");
     setSetWinner(null);
   },[]);
 
-  // When a set ends: if one player already has 2 set wins → match over (no Set 3).
-  // If tied 1-1 → Final Round (Set 3). Otherwise → next set.
+  const startIntro = useCallback(()=>{
+    phyActiveRef.current=false;
+    setSetWinner(null);
+    setPhase("intro");
+  },[]);
+
   const handleSetContinue = useCallback(()=>{
     const s=setsRef.current;
     if(s.p1>=2||s.p2>=2){
@@ -737,23 +1050,18 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
       setMatchWinner(mw);
       phyActiveRef.current=false;
       setPhase("match_over");
-    } else if(s.p1===1&&s.p2===1){
-      setNumRef.current=3;
-      setPhase("final_round");
     } else {
-      setNumRef.current=2;
-      beginSet();
+      setNumRef.current=(s.p1===1&&s.p2===1)?3:2;
+      startIntro();
     }
-  },[beginSet]);
-
-  const handleBeginFinalRound = useCallback(()=>{ beginSet(); },[beginSet]);
+  },[startIntro]);
 
   const handleRematch = useCallback(()=>{
     setsRef.current={p1:0,p2:0};
     setNumRef.current=1;
     setMatchWinner(null);
-    beginSet();
-  },[beginSet]);
+    startIntro();
+  },[startIntro]);
 
   useEffect(()=>{
     const canvas=canvasRef.current!;
@@ -764,13 +1072,18 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
     gs.running=true;
 
     const resize=()=>{
-      canvas.width=window.innerWidth; canvas.height=window.innerHeight;
+      const dpr=window.devicePixelRatio||1;
+      const cssW=window.innerWidth, cssH=window.innerHeight;
+      canvas.style.width=cssW+"px"; canvas.style.height=cssH+"px";
+      canvas.width=Math.round(cssW*dpr); canvas.height=Math.round(cssH*dpr);
+      const ctx2=canvas.getContext("2d")!;
+      ctx2.setTransform(dpr,0,0,dpr,0,0);
       if(!gs.resetting){
-        const sv=genSpawn(canvas.width,canvas.height);
-        const ctr=spawnCenter(canvas.width,canvas.height);
+        const sv=genSpawn(cssW,cssH);
+        const ctr=spawnCenter(cssW,cssH);
         Object.assign(gs.ball,{x:ctr.x,y:ctr.y,vx:sv.vx,vy:sv.vy,lastHitAt:0});
       } else {
-        const ctr=spawnCenter(canvas.width,canvas.height);
+        const ctr=spawnCenter(cssW,cssH);
         gs.ball.x=ctr.x; gs.ball.y=ctr.y;
       }
     };
@@ -780,7 +1093,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
     const loop=()=>{
       if(!gs.running)return;
       const ctx=canvas.getContext("2d")!;
-      const W=canvas.width, H=canvas.height, nx=W/2, now=Date.now();
+      const W=window.innerWidth, H=window.innerHeight, nx=W/2, now=Date.now();
       const names=namesRef.current;
 
       if(landRef.current){
@@ -833,7 +1146,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         }
       }
 
-      if(phyActiveRef.current && !gs.resetting && !setEndedRef.current){
+      if(phyActiveRef.current && !gs.resetting && !setEndedRef.current && !pausedRef.current){
         const b=gs.ball;
         b.vy+=GRAVITY; b.x+=b.vx; b.y+=b.vy;
 
@@ -841,7 +1154,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         if(b.y-BALL_RADIUS<HUD_H){b.y=HUD_H+BALL_RADIUS;b.vy=Math.abs(b.vy)*BOUNCE_WALL;}
         if(b.y+BALL_RADIUS>H){b.y=H-BALL_RADIUS;b.vy=-Math.abs(b.vy)*BOUNCE_WALL;}
 
-        const tryHit=(p:BarPaddle)=>{
+        const tryHit=(p:BarPaddle,isP1:boolean)=>{
           if(!p.active)return;
           const col=racketCollision(b.x,b.y,p.x,p.y,p.angle);
           if(!col.hit||now-b.lastHitAt<HIT_COOLDOWN)return;
@@ -852,9 +1165,10 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
           const spd=Math.sqrt(b.vx*b.vx+b.vy*b.vy);
           if(spd>MAX_BALL_SPD){b.vx=b.vx/spd*MAX_BALL_SPD;b.vy=b.vy/spd*MAX_BALL_SPD;}
           b.x+=col.nx*col.depth; b.y+=col.ny*col.depth;
-          b.lastHitAt=now;
+          b.lastHitAt=now; p.lastHitAt=now;
+          if(spd>=SMASH_SPD) gs.hitFx.push({x:b.x,y:b.y,t:now,spd,isP1});
         };
-        tryHit(gs.p1); tryHit(gs.p2);
+        tryHit(gs.p1,true); tryHit(gs.p2,false);
 
         // Left/right = OUT (left→P1 loses, right→P2 loses)
         let outLoser:1|2|null=null;
@@ -864,6 +1178,8 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         if(outLoser!==null){
           if(outLoser===1)gs.lives.p1=Math.max(0,gs.lives.p1-1);
           else gs.lives.p2=Math.max(0,gs.lives.p2-1);
+          const loserName=outLoser===1?names.p1:names.p2;
+          gs.lifeFx.push({loser:outLoser,t:now,name:loserName});
 
           if((gs.lives.p1<=0||gs.lives.p2<=0)&&!setEndedRef.current){
             setEndedRef.current=true;
@@ -884,9 +1200,21 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         }
       }
 
+      // Screen shake from life effects
+      let sx=0,sy=0;
+      gs.lifeFx.forEach(fx=>{
+        const age=now-fx.t;
+        if(age<380){
+          const amt=9*Math.pow(1-age/380,1.8)*Math.sin(age*0.075);
+          sx+=(fx.loser===1?-1:1)*amt; sy+=amt*0.4*Math.sin(age*0.11);
+        }
+      });
+      if(sx||sy){ctx.save();ctx.translate(sx,sy);}
+
       drawBg(ctx,W,H,gs.ball.x);
-      drawRacket(ctx,gs.p1,C.p1,C.p1Glow,names.p1);
-      drawRacket(ctx,gs.p2,C.p2,C.p2Glow,names.p2);
+      drawLifeFx(ctx,W,H,gs.lifeFx,now);
+      drawRacket(ctx,gs.p1,C.p1,C.p1Glow,names.p1,gs.p1.lastHitAt,now);
+      drawRacket(ctx,gs.p2,C.p2,C.p2Glow,names.p2,gs.p2.lastHitAt,now);
       if(gs.resetting){
         const pulse=.35+.25*Math.sin((now/300)*Math.PI*2);
         drawBall(ctx,gs.ball,pulse);
@@ -894,12 +1222,20 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
       } else if(!setEndedRef.current){
         drawBall(ctx,gs.ball,1);
       }
+      drawHitFx(ctx,gs.hitFx,now);
       drawHUD(ctx,W,gs.lives,setsRef.current,setNumRef.current,names);
       if(gs.resetting){
         const rem=Math.ceil((RESET_MS-(now-gs.resetStart))/1000);
-        drawCountdown(ctx,W,H,rem,gs.lastLoser,names);
+        if(rem>0){
+          ctx.save();
+          ctx.font="bold 110px -apple-system,BlinkMacSystemFont,sans-serif";
+          ctx.textAlign="center"; ctx.fillStyle="rgba(255,255,255,0.07)";
+          ctx.fillText(String(rem),W/2,H/2+45);
+          ctx.restore();
+        }
       }
       drawCRT(ctx,W,H);
+      if(sx||sy) ctx.restore();
 
       rafRef.current=requestAnimationFrame(loop);
     };
@@ -917,18 +1253,12 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         handsInst.onResults((r:any)=>{landRef.current=r;});
         cameraInst=new CC(video,{onFrame:async()=>{if(handsInst)await handsInst.send({image:video});},width:640,height:480});
         await cameraInst.start();
-        gs.p1.x=canvas.width*.25; gs.p1.y=canvas.height*.5;
+        gs.p1.x=window.innerWidth*.25; gs.p1.y=window.innerHeight*.5;
         gs.p1.targetX=gs.p1.x; gs.p1.targetY=gs.p1.y;
-        gs.p2.x=canvas.width*.75; gs.p2.y=canvas.height*.5;
+        gs.p2.x=window.innerWidth*.75; gs.p2.y=window.innerHeight*.5;
         gs.p2.targetX=gs.p2.x; gs.p2.targetY=gs.p2.y;
-        phyActiveRef.current=true;
-        const sv=genSpawn(canvas.width,canvas.height);
-        gs.spawnVX=sv.vx; gs.spawnVY=sv.vy;
-        const ctr=spawnCenter(canvas.width,canvas.height);
-        gs.ball={x:ctr.x,y:ctr.y,vx:0,vy:0,lastHitAt:0};
-        gs.resetting=true; gs.resetStart=Date.now();
-        setPhase("running");
         rafRef.current=requestAnimationFrame(loop);
+        startIntro();
       }catch(err:any){
         setErrorMsg(err?.message||"Camera error. Allow access and refresh.");
         setPhase("error");
@@ -959,7 +1289,7 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
             pointerEvents:"none"}}/>
           <Spinner/>
           <p style={{fontFamily:"'Playfair Display',Georgia,serif",fontSize:26,fontWeight:700,margin:0,color:"#fff"}}>
-            Loading Hand Tracking…
+            Loading Air Racket…
           </p>
           <p style={{...mono,fontSize:12,color:"rgba(0,240,255,.7)",margin:0,letterSpacing:"0.2em"}}>
             ALLOW CAMERA ACCESS WHEN PROMPTED
@@ -976,40 +1306,51 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         </div>
       )}
 
+      {phase==="intro"&&(
+        <VSIntro names={localNames} setNum={setNumRef.current} onDone={beginSet}/>
+      )}
+
       {phase==="set_over"&&setWinner!==null&&(
         <SetOverOverlay
           setWinner={setWinner}
           sets={setsRef.current}
           setNum={setNumRef.current}
           onContinue={handleSetContinue}
-          names={playerNames}
+          names={localNames}
         />
-      )}
-
-      {phase==="final_round"&&(
-        <FinalRoundScreen onBegin={handleBeginFinalRound} names={playerNames}/>
       )}
 
       {phase==="match_over"&&matchWinner!==null&&(
         <MatchOverOverlay
           winner={matchWinner}
           sets={setsRef.current}
-          names={playerNames}
+          names={localNames}
           onRestart={handleRematch}
           onMenu={onBack}
         />
       )}
 
       {phase==="running"&&(
-        <button onClick={onBack} style={{
-          position:"absolute",top:122,left:12,
-          ...mono,fontSize:11,letterSpacing:"0.15em",
-          color:"rgba(180,160,255,.6)",background:"rgba(6,4,18,.7)",
-          border:"1px solid rgba(100,80,200,.3)",borderRadius:6,
-          padding:"5px 12px",cursor:"pointer",zIndex:50,
+        <button onClick={()=>{pausedRef.current=true;setPaused(true);}} style={{
+          position:"absolute",bottom:24,left:"50%",transform:"translateX(-50%)",
+          fontFamily:"system-ui,-apple-system,sans-serif",
+          fontSize:13,fontWeight:600,letterSpacing:"0.15em",
+          color:"rgba(255,255,255,0.45)",background:"rgba(0,0,0,0.38)",
+          border:"1px solid rgba(255,255,255,0.1)",borderRadius:20,
+          padding:"8px 22px",display:"flex",alignItems:"center",gap:7,
+          cursor:"pointer",zIndex:50,
         }}>
-          ← MENU
+          <span style={{fontSize:15,lineHeight:1}}>⏸</span> PAUSE
         </button>
+      )}
+
+      {paused&&(
+        <PauseMenu
+          names={localNames}
+          onResume={()=>{pausedRef.current=false;setPaused(false);}}
+          onNamesChange={(n)=>setLocalNames(n)}
+          onExit={onBack}
+        />
       )}
     </div>
   );

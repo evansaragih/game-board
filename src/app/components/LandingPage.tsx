@@ -103,7 +103,7 @@ export function LandingPage({ onStart }: LandingPageProps) {
         textAlign: "center", letterSpacing: "-0.02em",
         animation: "badgeIn 0.6s ease 0.1s both",
       }}>
-        Hand
+        Air
       </h1>
       <h1 style={{
         fontSize: "clamp(56px,9vw,110px)", fontWeight: 900, fontStyle: "italic",
@@ -111,7 +111,7 @@ export function LandingPage({ onStart }: LandingPageProps) {
         textAlign: "center", letterSpacing: "-0.02em",
         animation: "titleGlow 2.5s ease-in-out infinite, badgeIn 0.6s ease 0.2s both",
       }}>
-        Badminton
+        Racket
       </h1>
 
       {/* Divider */}
