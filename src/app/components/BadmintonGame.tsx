@@ -59,7 +59,7 @@ interface GameState {
   running:boolean;
   hitFx:HitFx[]; lifeFx:LifeFx[];
 }
-type Phase = "loading"|"intro"|"running"|"set_over"|"match_over"|"error";
+type Phase = "splash"|"loading"|"intro"|"running"|"set_over"|"match_over"|"error";
 interface PlayerNames { p1:string; p2:string; }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -833,6 +833,103 @@ function MatchOverOverlay({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Game Splash Screen
+// ─────────────────────────────────────────────────────────────────────────────
+function GameSplash({names,onStart,onBack}:{names:PlayerNames;onStart:()=>void;onBack:()=>void}){
+  const [ready,setReady]=useState(false);
+  useEffect(()=>{const t=setTimeout(()=>setReady(true),80);return()=>clearTimeout(t);},[]);
+  const tr=(d:string)=>({
+    opacity:ready?1:0,transform:ready?"none":"translateY(20px)",
+    transition:`opacity 0.6s ease ${d}, transform 0.6s ease ${d}`,
+  });
+  return(
+    <div style={{
+      position:"absolute",inset:0,zIndex:100,
+      background:"rgba(0,0,0,0.68)",backdropFilter:"blur(4px)",
+      display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:0,
+    }}>
+      {/* Title */}
+      <div style={{...tr("0s"),textAlign:"center",marginBottom:32}}>
+        <div style={{
+          fontFamily:"system-ui,-apple-system,sans-serif",
+          fontWeight:900,fontSize:"clamp(48px,8vw,96px)",
+          color:"#fff",letterSpacing:"-0.02em",lineHeight:0.9,
+          textShadow:"0 4px 40px rgba(0,0,0,0.5)",
+        }}>AIR</div>
+        <div style={{
+          fontFamily:"system-ui,-apple-system,sans-serif",
+          fontWeight:900,fontSize:"clamp(48px,8vw,96px)",
+          background:`linear-gradient(135deg,${C.p1},${C.p2})`,
+          WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",
+          letterSpacing:"-0.02em",lineHeight:0.9,
+        }}>RACKET</div>
+      </div>
+
+      {/* Matchup card */}
+      <div style={{...tr("0.15s"),
+        background:"rgba(255,255,255,0.05)",
+        border:"1px solid rgba(255,255,255,0.1)",
+        borderRadius:20,padding:"20px 32px",marginBottom:36,
+        display:"flex",alignItems:"center",gap:20,
+      }}>
+        <div style={{textAlign:"center"}}>
+          <div style={{fontFamily:"system-ui,-apple-system,sans-serif",
+            fontSize:10,letterSpacing:"0.35em",color:C.p1,marginBottom:6}}>PLAYER 1</div>
+          <div style={{fontFamily:"system-ui,-apple-system,sans-serif",
+            fontWeight:700,fontSize:"clamp(16px,2.5vw,24px)",color:"#fff",
+            maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" as const}}>
+            {names.p1}
+          </div>
+        </div>
+        <div style={{fontFamily:"system-ui,-apple-system,sans-serif",
+          fontWeight:900,fontSize:22,color:"rgba(255,255,255,0.3)"}}>VS</div>
+        <div style={{textAlign:"center"}}>
+          <div style={{fontFamily:"system-ui,-apple-system,sans-serif",
+            fontSize:10,letterSpacing:"0.35em",color:C.p2,marginBottom:6}}>PLAYER 2</div>
+          <div style={{fontFamily:"system-ui,-apple-system,sans-serif",
+            fontWeight:700,fontSize:"clamp(16px,2.5vw,24px)",color:"#fff",
+            maxWidth:140,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" as const}}>
+            {names.p2}
+          </div>
+        </div>
+      </div>
+
+      {/* Start button */}
+      <div style={tr("0.28s")}>
+        <button onClick={onStart} style={{
+          fontFamily:"system-ui,-apple-system,sans-serif",
+          fontWeight:700,fontSize:18,letterSpacing:"0.05em",
+          color:"#fff",
+          background:`linear-gradient(135deg,${C.p1}33,${C.p2}33)`,
+          border:"1.5px solid rgba(255,255,255,0.25)",borderRadius:16,
+          padding:"16px 52px",cursor:"pointer",
+          boxShadow:"0 8px 32px rgba(0,0,0,0.3)",
+        }}>
+          Tap to Play
+        </button>
+      </div>
+
+      {/* Camera note */}
+      <div style={{...tr("0.38s"),marginTop:18,
+        fontFamily:"system-ui,-apple-system,sans-serif",
+        fontSize:11,letterSpacing:"0.25em",
+        color:"rgba(255,255,255,0.3)",
+      }}>REQUIRES CAMERA ACCESS</div>
+
+      {/* Back */}
+      <button onClick={onBack} style={{
+        ...tr("0.45s"),
+        position:"absolute",top:20,left:20,
+        fontFamily:"system-ui,-apple-system,sans-serif",fontSize:13,fontWeight:500,
+        color:"rgba(255,255,255,0.45)",background:"rgba(0,0,0,0.3)",
+        border:"1px solid rgba(255,255,255,0.1)",borderRadius:10,
+        padding:"8px 16px",cursor:"pointer",
+      }}>← Menu</button>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // VS Intro Screen
 // ─────────────────────────────────────────────────────────────────────────────
 function VSIntro({names,setNum,onDone}:{names:PlayerNames;setNum:number;onDone:()=>void}){
@@ -1014,8 +1111,9 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
   const rafRef      = useRef<number>(0);
   const pausedRef   = useRef<boolean>(false);
   const namesRef    = useRef<PlayerNames>(playerNames);
+  const initMPRef   = useRef<()=>void>(()=>{});
 
-  const [phase, setPhase]           = useState<Phase>("loading");
+  const [phase, setPhase]           = useState<Phase>("splash");
   const [setWinner, setSetWinner]   = useState<1|2|null>(null);
   const [matchWinner, setMatchWinner] = useState<1|2|null>(null);
   const [errorMsg, setErrorMsg]     = useState("");
@@ -1240,6 +1338,9 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
       rafRef.current=requestAnimationFrame(loop);
     };
 
+    // Draw the court immediately so it's visible behind the splash screen
+    rafRef.current=requestAnimationFrame(loop);
+
     let handsInst:any=null, cameraInst:any=null;
     const initMP=async()=>{
       try{
@@ -1257,14 +1358,14 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         gs.p1.targetX=gs.p1.x; gs.p1.targetY=gs.p1.y;
         gs.p2.x=window.innerWidth*.75; gs.p2.y=window.innerHeight*.5;
         gs.p2.targetX=gs.p2.x; gs.p2.targetY=gs.p2.y;
-        rafRef.current=requestAnimationFrame(loop);
         startIntro();
       }catch(err:any){
-        setErrorMsg(err?.message||"Camera error. Allow access and refresh.");
+        setErrorMsg(err?.message||"Camera error. Allow camera access and try again.");
         setPhase("error");
       }
     };
-    initMP();
+    // Store initMP so the splash button can trigger it
+    initMPRef.current=initMP;
 
     return()=>{
       gs.running=false;
@@ -1282,27 +1383,47 @@ export function BadmintonGame({onBack,playerNames}:{onBack:()=>void;playerNames:
         style={{position:"absolute",width:1,height:1,opacity:0,pointerEvents:"none"}}/>
       <canvas ref={canvasRef} style={{display:"block",width:"100%",height:"100%"}}/>
 
+      {phase==="splash"&&(
+        <GameSplash names={localNames} onStart={()=>initMPRef.current()} onBack={onBack}/>
+      )}
+
       {phase==="loading"&&(
-        <div style={fullOverlay}>
-          <div style={{position:"absolute",inset:0,backgroundImage:
-            "repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(0,0,0,0.02) 3px,rgba(0,0,0,0.02) 4px)",
-            pointerEvents:"none"}}/>
+        <div style={{...fullOverlay,background:"rgba(0,0,0,0.72)",backdropFilter:"blur(6px)"}}>
           <Spinner/>
-          <p style={{fontFamily:"'Playfair Display',Georgia,serif",fontSize:26,fontWeight:700,margin:0,color:"#fff"}}>
-            Loading Air Racket…
+          <p style={{fontFamily:"system-ui,-apple-system,sans-serif",fontSize:22,fontWeight:700,margin:0,color:"#fff"}}>
+            Starting Camera…
           </p>
-          <p style={{...mono,fontSize:12,color:"rgba(0,240,255,.7)",margin:0,letterSpacing:"0.2em"}}>
+          <p style={{fontFamily:"system-ui,-apple-system,sans-serif",fontSize:12,
+            color:"rgba(255,255,255,0.45)",margin:0,letterSpacing:"0.18em"}}>
             ALLOW CAMERA ACCESS WHEN PROMPTED
           </p>
         </div>
       )}
 
       {phase==="error"&&(
-        <div style={fullOverlay}>
-          <div style={{fontSize:60}}>⚠️</div>
-          <p style={{fontFamily:"'Playfair Display',Georgia,serif",fontSize:26,fontWeight:700,margin:0,color:"#fff"}}>Camera Error</p>
-          <p style={{...mono,fontSize:13,color:"rgba(255,45,120,.8)",maxWidth:480,lineHeight:1.8,textAlign:"center"}}>{errorMsg}</p>
-          <button onClick={onBack} style={{...funBtn,color:C.p1,border:`2px solid ${C.p1}`,background:`${C.p1}10`}}>← Back to Menu</button>
+        <div style={{...fullOverlay,background:"rgba(0,0,0,0.82)",backdropFilter:"blur(8px)"}}>
+          <div style={{fontSize:52}}>📷</div>
+          <p style={{fontFamily:"system-ui,-apple-system,sans-serif",fontSize:22,fontWeight:700,margin:0,color:"#fff"}}>
+            Camera Unavailable
+          </p>
+          <p style={{fontFamily:"system-ui,-apple-system,sans-serif",fontSize:14,
+            color:"rgba(255,100,100,0.85)",maxWidth:340,lineHeight:1.7,textAlign:"center",margin:0}}>
+            {errorMsg}
+          </p>
+          <div style={{display:"flex",gap:12}}>
+            <button onClick={()=>initMPRef.current()} style={{
+              fontFamily:"system-ui,-apple-system,sans-serif",fontSize:14,fontWeight:600,
+              color:"#7dde3f",background:"rgba(76,170,32,0.18)",
+              border:"1px solid rgba(76,170,32,0.45)",borderRadius:12,
+              padding:"12px 24px",cursor:"pointer",
+            }}>Try Again</button>
+            <button onClick={onBack} style={{
+              fontFamily:"system-ui,-apple-system,sans-serif",fontSize:14,fontWeight:600,
+              color:"rgba(255,255,255,0.6)",background:"rgba(255,255,255,0.06)",
+              border:"1px solid rgba(255,255,255,0.1)",borderRadius:12,
+              padding:"12px 24px",cursor:"pointer",
+            }}>← Menu</button>
+          </div>
         </div>
       )}
 
